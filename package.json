@@ -4,7 +4,7 @@
   "displayName": "BrainFlow Biosignals",
   "description": "Real-time biosignal streaming from OpenBCI hardware to Unity via BrainFlow. Enables EMG, EEG, and FSR input for XR environments.",
   "unity": "2021.3",
-  "documentationUrl": "https://github.com/anaya33/Unity-Plugin-Biosignals",
+  "documentationUrl": "https://github.com/cospan1602/Unity-Plugin-Biosignals",
   "keywords": [
     "brainflow",
     "biosignals",
@@ -16,7 +16,7 @@
   ],
   "author": {
     "name": "Anaya",
-    "url": "https://github.com/anaya33"
+    "url": "https://github.com/cospan1602"
   },
   "license": "MIT",
   "samples": [
