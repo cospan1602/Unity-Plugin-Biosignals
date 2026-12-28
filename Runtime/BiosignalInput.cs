@@ -27,9 +27,9 @@ namespace BrainFlowBiosignals
         public float EMGValue => signalProcessor != null ? signalProcessor.SmoothedValue : 0f;
 
         /// <summary>
-        /// Raw normalized value before smoothing.
+        /// Muscle effort as an RMS amplitude (microvolts for OpenBCI), before normalization.
         /// </summary>
-        public float EMGValueRaw => signalProcessor != null ? signalProcessor.NormalizedValue : 0f;
+        public float EMGValueRaw => signalProcessor != null ? signalProcessor.Envelope : 0f;
 
         /// <summary>
         /// True if EMG exceeds activation threshold.
@@ -67,10 +67,7 @@ namespace BrainFlowBiosignals
                 }
             }
 
-            if (brainFlowManager != null)
-            {
-                brainFlowManager.OnEMGDataReceived += HandleEMGData;
-            }
+            signalProcessor.Bind(brainFlowManager, emgChannelIndex);
 
             if (signalProcessor != null)
             {
@@ -83,7 +80,7 @@ namespace BrainFlowBiosignals
                 brainFlowManager.StartStreaming();
             }
 
-            if (calibrateOnStart && signalProcessor != null)
+            if (calibrateOnStart && signalProcessor != null && brainFlowManager != null && brainFlowManager.IsStreaming)
             {
                 signalProcessor.StartCalibration();
             }
@@ -91,24 +88,12 @@ namespace BrainFlowBiosignals
 
         private void OnDisable()
         {
-            if (brainFlowManager != null)
-            {
-                brainFlowManager.OnEMGDataReceived -= HandleEMGData;
-            }
-
             if (signalProcessor != null)
             {
+                signalProcessor.Bind(null, emgChannelIndex);
                 signalProcessor.OnActivated -= HandleActivated;
                 signalProcessor.OnDeactivated -= HandleDeactivated;
             }
-        }
-
-        private void HandleEMGData(float[] emgValues)
-        {
-            if (emgValues.Length == 0) return;
-            
-            int index = Mathf.Clamp(emgChannelIndex, 0, emgValues.Length - 1);
-            signalProcessor.ProcessSignal(emgValues[index]);
         }
 
         private void HandleActivated()

@@ -292,6 +292,13 @@ impl EmgChannel {
         self.range = range;
     }
 
+    /// Change the on/off levels. `off` is capped at `on`.
+    pub fn set_thresholds(&mut self, on: f64, off: f64) {
+        self.config.on_threshold = on.clamp(0.0, 1.0);
+        self.config.off_threshold = off.clamp(0.0, self.config.on_threshold);
+        self.update_active();
+    }
+
     /// Start recording envelope values. Relax, then flex hard, then call
     /// `finish_calibration`.
     pub fn start_calibration(&mut self) {
@@ -462,6 +469,18 @@ mod tests {
             }
         }
         assert_eq!(flips, 1, "should switch on once and stay on");
+    }
+
+    #[test]
+    fn thresholds_can_change_while_running() {
+        let mut ch = EmgChannel::new(EmgConfig::new(FS));
+        ch.set_range(Range { rest: 0.0, max: 1.0 });
+        ch.envelope = 0.5;
+        ch.update_active();
+        assert!(ch.is_active());
+        ch.set_thresholds(0.8, 0.9);
+        assert_eq!(ch.config().off_threshold, 0.8, "off is capped at on");
+        assert!(!ch.is_active(), "0.5 is now below off");
     }
 
     #[test]

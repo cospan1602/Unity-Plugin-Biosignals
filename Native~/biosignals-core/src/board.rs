@@ -132,6 +132,18 @@ type GetDataFn = unsafe extern "C" fn(c_int, c_int, *mut f64, c_int, *const c_ch
 type InfoIntFn = unsafe extern "C" fn(c_int, c_int, *mut c_int) -> c_int;
 type ChannelsFn = unsafe extern "C" fn(c_int, c_int, *mut c_int, *mut c_int) -> c_int;
 
+#[cfg(windows)]
+unsafe fn open(path: &Path) -> std::result::Result<Library, libloading::Error> {
+    use libloading::os::windows::{Library as WinLibrary, LOAD_WITH_ALTERED_SEARCH_PATH};
+    // look for BoardController's own dependencies next to it, not next to the game's exe
+    WinLibrary::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH).map(Library::from)
+}
+
+#[cfg(not(windows))]
+unsafe fn open(path: &Path) -> std::result::Result<Library, libloading::Error> {
+    Library::new(path)
+}
+
 /// The loaded BoardController library.
 pub struct BrainFlow {
     lib: Library,
@@ -143,7 +155,7 @@ impl BrainFlow {
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         // Safety: loading BrainFlow runs its library constructors, which only
         // set up its logger.
-        let lib = unsafe { Library::new(path.as_ref()) }.map_err(|e| Error::Library(e.to_string()))?;
+        let lib = unsafe { open(path.as_ref()) }.map_err(|e| Error::Library(e.to_string()))?;
         let bf = BrainFlow { lib };
         // fail now rather than mid-stream if this isn't really BoardController
         for name in [
@@ -218,6 +230,7 @@ enum Command {
     StartCalibration,
     FinishCalibration,
     SetRange(usize, Range),
+    SetThresholds(f64, f64),
 }
 
 struct Shared {
@@ -339,6 +352,15 @@ impl Session {
         Ok(())
     }
 
+    /// Change the normalised on/off levels on every channel.
+    pub fn set_thresholds(&self, on: f64, off: f64) {
+        self.shared
+            .commands
+            .lock()
+            .unwrap()
+            .push(Command::SetThresholds(on, off));
+    }
+
     /// Stop streaming and release the board.
     pub fn stop(mut self) {
         self.shutdown();
@@ -444,6 +466,11 @@ impl Worker {
                 Command::SetRange(i, r) => {
                     self.channels[i].set_range(r);
                     self.shared.ranges.lock().unwrap()[i] = Some(r);
+                }
+                Command::SetThresholds(on, off) => {
+                    for ch in &mut self.channels {
+                        ch.set_thresholds(on, off);
+                    }
                 }
             }
         }

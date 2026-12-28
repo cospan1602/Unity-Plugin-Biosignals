@@ -18,7 +18,21 @@ namespace BrainFlowBiosignals.Editor
             GUI.enabled = false;
             EditorGUILayout.Toggle("Is Streaming", manager.IsStreaming);
             EditorGUILayout.IntField("Sampling Rate", manager.SamplingRate);
+            EditorGUILayout.IntField("EMG Channels", manager.EMGChannelCount);
             GUI.enabled = true;
+
+            var frame = manager.LatestFrame;
+            if (frame != null)
+            {
+                EditorGUILayout.LabelField("Samples", frame.Samples.ToString());
+                for (int i = 0; i < frame.Normalized.Length; i++)
+                {
+                    Rect r = EditorGUILayout.GetControlRect();
+                    string label = $"Ch {i}  {frame.Envelope[i]:F1}" + (frame.Active[i] ? "  ON" : "");
+                    EditorGUI.ProgressBar(r, frame.Normalized[i], label);
+                }
+                Repaint();
+            }
 
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Controls", EditorStyles.boldLabel);

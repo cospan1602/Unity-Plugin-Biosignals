@@ -1,41 +1,84 @@
 using System;
-using System.Threading;
+using BrainFlowBiosignals.Native;
 using UnityEngine;
-using brainflow;
-using brainflow.math;
 
 namespace BrainFlowBiosignals
 {
+    public enum MainsFrequency
+    {
+        None = 0,
+        Hz50 = 50,
+        Hz60 = 60,
+    }
+
     /// <summary>
-    /// Core manager for BrainFlow board connection and data streaming.
-    /// Attach to a GameObject in your scene to start receiving biosignal data.
+    /// Connects to a BrainFlow board and streams EMG through the native core.
+    /// Reading and filtering happen on a background thread, on every sample;
+    /// this component copies the latest values once per frame.
     /// </summary>
     public class BrainFlowManager : MonoBehaviour
     {
         [Header("Board Configuration")]
-        [Tooltip("BrainFlow board ID. Use -1 for Synthetic board (testing), 0 for Cyton, etc.")]
-        [SerializeField] private int boardId = (int)BoardIds.SYNTHETIC_BOARD;
-        
+        [Tooltip("BrainFlow board ID. -1 = Synthetic (testing), 0 = Cyton, 1 = Ganglion, 2 = Cyton + Daisy")]
+        [SerializeField] private int boardId = -1;
+
         [Tooltip("Serial port for the board (e.g., COM3 on Windows, /dev/ttyUSB0 on Linux)")]
         [SerializeField] private string serialPort = "";
-        
-        [Header("Streaming Settings")]
-        [Tooltip("How often to read data from the board (in seconds)")]
-        [SerializeField] private float readInterval = 0.05f;
-        
+
+        [Tooltip("MAC address, for Bluetooth boards that need it")]
+        [SerializeField] private string macAddress = "";
+
+        [Tooltip("IP address and port, for WiFi boards")]
+        [SerializeField] private string ipAddress = "";
+        [SerializeField] private int ipPort = 0;
+
+        [Tooltip("Connection timeout in seconds (0 = BrainFlow default)")]
+        [SerializeField] private int timeout = 0;
+
+        [Header("EMG Processing")]
+        [Tooltip("Mains hum to remove: 60 Hz in the Americas, 50 Hz in most other places")]
+        [SerializeField] private MainsFrequency mainsFrequency = MainsFrequency.Hz60;
+
+        [Tooltip("High-pass corner (Hz). Removes the board's DC offset, drift and movement")]
+        [SerializeField] private float highpassHz = 20f;
+
+        [Tooltip("Low-pass corner (Hz). Capped at 45% of the board's sample rate")]
+        [SerializeField] private float lowpassHz = 450f;
+
+        [Tooltip("Envelope window in seconds. Longer is steadier, shorter reacts faster")]
+        [SerializeField] [Range(0.02f, 1f)] private float envelopeWindow = 0.1f;
+
+        [Header("Advanced")]
+        [Tooltip("Full path to BrainFlow's BoardController library. Leave empty to find it automatically")]
+        [SerializeField] private string brainFlowLibraryPath = "";
+
         [Header("Debug")]
-        [SerializeField] private bool logDataToConsole = true;
+        [SerializeField] private bool logDataToConsole = false;
 
-        public event Action<double[,]> OnDataReceived;
+        /// <summary>
+        /// Fired every frame while streaming, with each channel's envelope (muscle
+        /// effort as RMS amplitude, in microvolts for OpenBCI boards).
+        /// </summary>
         public event Action<float[]> OnEMGDataReceived;
-        
-        public bool IsStreaming { get; private set; }
-        public int SamplingRate { get; private set; }
-        public int[] EMGChannels { get; private set; }
 
-        private BoardShim boardShim;
-        private float lastReadTime;
-        private bool isInitialized;
+        /// <summary>Fired every frame while streaming, with all processed values.</summary>
+        public event Action<EmgFrame> OnEMGFrame;
+
+        public bool IsStreaming => session != null;
+        public bool IsInitialized => library != null;
+        public int SamplingRate { get; private set; }
+
+        /// <summary>Number of EMG channels on the board.</summary>
+        public int EMGChannelCount { get; private set; }
+
+        /// <summary>Latest values, or null when not streaming.</summary>
+        public EmgFrame LatestFrame { get; private set; }
+
+        /// <summary>The native session, for calibration and thresholds. Null when not streaming.</summary>
+        public BiosignalSession Session => session;
+
+        private BrainFlowLibrary library;
+        private BiosignalSession session;
 
         private void Start()
         {
@@ -44,12 +87,24 @@ namespace BrainFlowBiosignals
 
         private void Update()
         {
-            if (!IsStreaming) return;
-            
-            if (Time.time - lastReadTime >= readInterval)
+            if (session == null) return;
+            try
             {
-                ReadData();
-                lastReadTime = Time.time;
+                session.Read(LatestFrame);
+            }
+            catch (BiosignalException e)
+            {
+                Debug.LogError($"[BrainFlowManager] Stream stopped: {e.Message}");
+                StopStreaming();
+                return;
+            }
+
+            OnEMGDataReceived?.Invoke(LatestFrame.Envelope);
+            OnEMGFrame?.Invoke(LatestFrame);
+
+            if (logDataToConsole)
+            {
+                Debug.Log($"[BrainFlowManager] EMG envelope: {string.Join(", ", LatestFrame.Envelope)}");
             }
         }
 
@@ -60,161 +115,97 @@ namespace BrainFlowBiosignals
         }
 
         /// <summary>
-        /// Initialize the BrainFlow board connection.
+        /// Load BrainFlow and read the board's sample rate and channels. Called
+        /// automatically by Start and StartStreaming.
         /// </summary>
         public void InitializeBoard()
         {
-            if (isInitialized) return;
+            if (library != null) return;
 
+            string path = BrainFlowPaths.ResolveBoardController(brainFlowLibraryPath);
             try
             {
-                BoardShim.enable_dev_board_logger();
-                
-                BrainFlowInputParams inputParams = new BrainFlowInputParams();
-                if (!string.IsNullOrEmpty(serialPort))
-                {
-                    inputParams.serial_port = serialPort;
-                }
-
-                boardShim = new BoardShim(boardId, inputParams);
-                boardShim.prepare_session();
-                
-                SamplingRate = BoardShim.get_sampling_rate(boardId);
-                EMGChannels = BoardShim.get_emg_channels(boardId);
-                
-                isInitialized = true;
-                Debug.Log($"[BrainFlowManager] Board initialized. ID: {boardId}, Sampling Rate: {SamplingRate}Hz");
-                
-                if (EMGChannels.Length > 0)
-                {
-                    Debug.Log($"[BrainFlowManager] EMG Channels: {string.Join(", ", EMGChannels)}");
-                }
+                library = new BrainFlowLibrary(path);
+                library.GetBoardInfo(boardId, out int rate, out int channels);
+                SamplingRate = rate;
+                EMGChannelCount = channels;
+                Debug.Log($"[BrainFlowManager] Board {boardId}: {rate} Hz, {channels} EMG channels (core {BrainFlowLibrary.CoreVersion})");
             }
-            catch (BrainFlowException e)
+            catch (BiosignalException e)
             {
                 Debug.LogError($"[BrainFlowManager] Failed to initialize board: {e.Message}");
+                library?.Dispose();
+                library = null;
+            }
+            catch (DllNotFoundException e)
+            {
+                Debug.LogError($"[BrainFlowManager] Native core not found for this platform: {e.Message}");
             }
         }
 
-        /// <summary>
-        /// Start streaming data from the board.
-        /// </summary>
+        /// <summary>Connect to the board and start streaming.</summary>
         public void StartStreaming()
         {
-            if (!isInitialized)
-            {
-                Debug.LogError("[BrainFlowManager] Board not initialized. Call InitializeBoard() first.");
-                return;
-            }
-
-            if (IsStreaming) return;
+            if (session != null) return;
+            InitializeBoard();
+            if (library == null) return;
 
             try
             {
-                boardShim.start_stream();
-                IsStreaming = true;
-                lastReadTime = Time.time;
+                session = new BiosignalSession(library, boardId, Connection, Settings);
+                LatestFrame = session.CreateFrame();
                 Debug.Log("[BrainFlowManager] Streaming started.");
             }
-            catch (BrainFlowException e)
+            catch (BiosignalException e)
             {
                 Debug.LogError($"[BrainFlowManager] Failed to start streaming: {e.Message}");
             }
         }
 
-        /// <summary>
-        /// Stop streaming data from the board.
-        /// </summary>
+        /// <summary>Stop streaming and disconnect from the board.</summary>
         public void StopStreaming()
         {
-            if (!IsStreaming) return;
-
-            try
-            {
-                boardShim.stop_stream();
-                IsStreaming = false;
-                Debug.Log("[BrainFlowManager] Streaming stopped.");
-            }
-            catch (BrainFlowException e)
-            {
-                Debug.LogError($"[BrainFlowManager] Failed to stop streaming: {e.Message}");
-            }
+            if (session == null) return;
+            session.Dispose();
+            session = null;
+            LatestFrame = null;
+            Debug.Log("[BrainFlowManager] Streaming stopped.");
         }
 
-        /// <summary>
-        /// Release the board session. Call this when done.
-        /// </summary>
+        /// <summary>Unload BrainFlow. Streaming stops first.</summary>
         public void ReleaseBoard()
         {
-            if (!isInitialized) return;
-
-            try
-            {
-                boardShim.release_session();
-                isInitialized = false;
-                Debug.Log("[BrainFlowManager] Board session released.");
-            }
-            catch (BrainFlowException e)
-            {
-                Debug.LogError($"[BrainFlowManager] Failed to release board: {e.Message}");
-            }
+            StopStreaming();
+            library?.Dispose();
+            library = null;
         }
 
-        private void ReadData()
+        /// <summary>Latest normalized EMG (0-1) for a channel.</summary>
+        public float GetNormalizedEMG(int channelIndex)
         {
-            try
-            {
-                int dataCount = boardShim.get_board_data_count();
-                if (dataCount == 0) return;
-
-                double[,] data = boardShim.get_board_data();
-                OnDataReceived?.Invoke(data);
-
-                // Extract EMG data if available
-                if (EMGChannels.Length > 0)
-                {
-                    float[] emgValues = new float[EMGChannels.Length];
-                    int lastSampleIndex = data.GetLength(1) - 1;
-                    
-                    for (int i = 0; i < EMGChannels.Length; i++)
-                    {
-                        emgValues[i] = (float)data[EMGChannels[i], lastSampleIndex];
-                    }
-                    
-                    OnEMGDataReceived?.Invoke(emgValues);
-
-                    if (logDataToConsole)
-                    {
-                        Debug.Log($"[BrainFlowManager] EMG: {string.Join(", ", emgValues)}");
-                    }
-                }
-            }
-            catch (BrainFlowException e)
-            {
-                Debug.LogError($"[BrainFlowManager] Failed to read data: {e.Message}");
-            }
+            if (LatestFrame == null || LatestFrame.Normalized.Length == 0) return 0f;
+            return LatestFrame.Normalized[Mathf.Clamp(channelIndex, 0, LatestFrame.Normalized.Length - 1)];
         }
 
-        /// <summary>
-        /// Get the latest EMG value for a specific channel (normalized 0-1).
-        /// </summary>
-        public float GetNormalizedEMG(int channelIndex, float minValue = 0f, float maxValue = 1000f)
+        private ConnectionParams Connection => new ConnectionParams
         {
-            if (!IsStreaming || EMGChannels.Length == 0) return 0f;
+            SerialPort = serialPort,
+            MacAddress = macAddress,
+            IpAddress = ipAddress,
+            IpPort = ipPort,
+            Timeout = timeout,
+        };
 
-            try
+        private EmgSettings Settings
+        {
+            get
             {
-                double[,] data = boardShim.get_current_board_data(1);
-                if (data.GetLength(1) == 0) return 0f;
-
-                int channel = EMGChannels[Mathf.Clamp(channelIndex, 0, EMGChannels.Length - 1)];
-                float rawValue = (float)data[channel, 0];
-                
-                return Mathf.InverseLerp(minValue, maxValue, Mathf.Abs(rawValue));
-            }
-            catch
-            {
-                return 0f;
+                var s = EmgSettings.Default;
+                s.MainsHz = (int)mainsFrequency;
+                s.HighpassHz = highpassHz;
+                s.LowpassHz = lowpassHz;
+                s.WindowSeconds = envelopeWindow;
+                return s;
             }
         }
     }
