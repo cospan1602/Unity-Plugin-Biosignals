@@ -1,0 +1,185 @@
+# Builds the native core for every platform, bundles it with BrainFlow's
+# libraries into Runtime/Plugins, and publishes an installable package:
+#
+#   - a `upm` branch (and `upm/vX.Y.Z` tag) to install from git:
+#       https://github.com/cospan1602/Unity-Plugin-Biosignals.git#upm
+#   - a .tgz on the GitHub release, for "Add package from tarball"
+#
+# Pushing a tag vX.Y.Z (matching package.json) publishes. Pull requests that
+# touch native code run everything except publishing.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: ['Native~/**', 'Runtime/**', 'package.json', '.github/workflows/release.yml']
+  workflow_dispatch:
+
+env:
+  BRAINFLOW_VERSION: 5.23.0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-22.04
+          - name: windows-x86_64
+            os: windows-latest
+          - name: macos
+            os: macos-latest
+          - name: android-arm64
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: Native~/biosignals-core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build (Linux, Windows)
+        if: matrix.name == 'linux-x86_64' || matrix.name == 'windows-x86_64'
+        run: |
+          cargo build --release
+          mkdir -p "$GITHUB_WORKSPACE/out/${{ matrix.name }}"
+          cp target/release/libbiosignals_core.so target/release/biosignals_core.dll "$GITHUB_WORKSPACE/out/${{ matrix.name }}/" 2>/dev/null || true
+          ls -la "$GITHUB_WORKSPACE/out/${{ matrix.name }}"
+
+      - name: Build (macOS universal)
+        if: matrix.name == 'macos'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          cargo build --release --target aarch64-apple-darwin
+          mkdir -p "$GITHUB_WORKSPACE/out/macos"
+          lipo -create -output "$GITHUB_WORKSPACE/out/macos/libbiosignals_core.dylib" \
+            target/x86_64-apple-darwin/release/libbiosignals_core.dylib \
+            target/aarch64-apple-darwin/release/libbiosignals_core.dylib
+          lipo -info "$GITHUB_WORKSPACE/out/macos/libbiosignals_core.dylib"
+
+      - name: Build (Android arm64)
+        if: matrix.name == 'android-arm64'
+        run: |
+          rustup target add aarch64-linux-android
+          BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$BIN/aarch64-linux-android24-clang"
+          # 16 KB pages, required on newer Android devices
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+          cargo build --release --target aarch64-linux-android
+          mkdir -p "$GITHUB_WORKSPACE/out/android-arm64"
+          cp target/aarch64-linux-android/release/libbiosignals_core.so "$GITHUB_WORKSPACE/out/android-arm64/"
+          "$BIN/llvm-strip" --strip-unneeded "$GITHUB_WORKSPACE/out/android-arm64/libbiosignals_core.so"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-${{ matrix.name }}
+          path: out/${{ matrix.name }}
+
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: core-*
+          path: core
+      - name: Arrange core builds
+        run: |
+          for d in core/core-*; do mv "$d" "core/${d#core/core-}"; done
+          find core -type f
+      - name: Download BrainFlow
+        run: |
+          mkdir brainflow
+          gh release download "$BRAINFLOW_VERSION" --repo brainflow-dev/brainflow -D brainflow \
+            -p compiled_libs.tar -p brainflow-android.aar
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Lay out Runtime/Plugins
+        run: |
+          python3 Native~/package_plugins.py --core core \
+            --brainflow-tar brainflow/compiled_libs.tar --brainflow-aar brainflow/brainflow-android.aar \
+            --strip "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" \
+            --out Runtime/Plugins
+          for p in Windows/x86_64 macOS Linux/x86_64 Android/arm64-v8a; do
+            test -d "Runtime/Plugins/$p" || { echo "missing $p"; exit 1; }
+          done
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Smoke test the packaged Linux libraries
+        working-directory: Tests~/NativeSmoke
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/Runtime/Plugins/Linux/x86_64
+        run: dotnet run -- "$GITHUB_WORKSPACE/Runtime/Plugins/Linux/x86_64/libBoardController.so"
+
+      - id: version
+        run: echo "version=$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')" >> "$GITHUB_OUTPUT"
+      - name: Check the tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "${GITHUB_REF_NAME#v}" = "${{ steps.version.outputs.version }}"
+
+      - name: Stage the package
+        run: |
+          mkdir -p stage/package
+          tar --exclude=.git --exclude=.github --exclude=stage --exclude=core --exclude=brainflow \
+              --exclude='Native~/*/target' --exclude='Tests~/*/bin' --exclude='Tests~/*/obj' -cf - . | tar -xf - -C stage/package
+          tar -czf "com.biosignals.brainflow-unity-${{ steps.version.outputs.version }}.tgz" -C stage package
+          du -sh stage/package/Runtime/Plugins/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: |
+            stage/package
+            *.tgz
+
+  publish:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: artifact
+      - name: Update the upm branch
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin upm; then
+            git fetch origin upm && git checkout upm
+          else
+            git checkout --orphan upm
+          fi
+          git rm -rq --ignore-unmatch . && git clean -fdxq -e artifact
+          cp -a artifact/stage/package/. .
+          rm -rf artifact/stage
+          # Runtime/Plugins is build output on main but part of the package here
+          sed -i '/^Runtime\/Plugins/d' .gitignore
+          git add -A -- . ':!artifact'
+          git commit -m "Release $VERSION"
+          git tag "upm/v$VERSION"
+          git push origin upm "upm/v$VERSION"
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" artifact/*.tgz --title "$GITHUB_REF_NAME" --generate-notes

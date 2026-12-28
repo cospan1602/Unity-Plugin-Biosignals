@@ -1,6 +1,6 @@
 {
   "name": "com.biosignals.brainflow-unity",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "BrainFlow Biosignals",
   "description": "Real-time biosignal streaming from OpenBCI hardware to Unity via BrainFlow. Enables EMG, EEG, and FSR input for XR environments.",
   "unity": "2021.3",

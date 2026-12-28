@@ -1,157 +1,154 @@
 using System;
-using System.Collections.Generic;
 using UnityEngine;
 
 namespace BrainFlowBiosignals
 {
     /// <summary>
-    /// Processes raw biosignal data into usable normalized values.
-    /// Handles smoothing, thresholding, and calibration.
+    /// One EMG channel as game input: a 0-1 level, on/off state with events, and
+    /// calibration. The filtering and envelope run in the native core; this
+    /// component picks a channel and handles timing.
     /// </summary>
     public class SignalProcessor : MonoBehaviour
     {
-        [Header("Normalization")]
-        [Tooltip("Minimum expected raw signal value")]
-        [SerializeField] private float minRawValue = 0f;
-        
-        [Tooltip("Maximum expected raw signal value")]
-        [SerializeField] private float maxRawValue = 1000f;
-
-        [Header("Smoothing")]
-        [Tooltip("Number of samples to average for smoothing")]
-        [SerializeField] private int smoothingWindowSize = 5;
-
         [Header("Threshold")]
-        [Tooltip("Minimum normalized value to register as 'active'")]
-        [SerializeField] private float activationThreshold = 0.3f;
+        [Tooltip("Level (0-1) that counts as 'active'")]
+        [SerializeField] [Range(0f, 1f)] private float activationThreshold = 0.3f;
+
+        [Tooltip("Level it has to drop below to stop being active. A gap stops flicker near the threshold")]
+        [SerializeField] [Range(0f, 1f)] private float releaseThreshold = 0.2f;
 
         [Header("Calibration")]
-        [SerializeField] private bool autoCalibrate = true;
+        [Tooltip("Calibrate as soon as streaming starts")]
+        [SerializeField] private bool autoCalibrate = false;
+        [Tooltip("Seconds to record: relax for the first part, then flex as hard as you can")]
         [SerializeField] private float calibrationDuration = 3f;
 
+        /// <summary>Muscle effort between rest (0) and calibrated maximum (1).</summary>
         public float NormalizedValue { get; private set; }
-        public float SmoothedValue { get; private set; }
-        public bool IsActive => SmoothedValue >= activationThreshold;
-        public float ActivationStrength => Mathf.Clamp01((SmoothedValue - activationThreshold) / (1f - activationThreshold));
+
+        /// <summary>Same as NormalizedValue: the envelope is already smoothed over its window.</summary>
+        public float SmoothedValue => NormalizedValue;
+
+        /// <summary>Raw envelope (RMS amplitude, microvolts for OpenBCI).</summary>
+        public float Envelope { get; private set; }
+
+        public bool IsActive { get; private set; }
+        public bool IsCalibrating { get; private set; }
+        public float ActivationStrength => Mathf.Clamp01((NormalizedValue - activationThreshold) / Mathf.Max(1e-4f, 1f - activationThreshold));
 
         public event Action OnActivated;
         public event Action OnDeactivated;
+        /// <summary>Fired when calibration ends; true if a usable range was found.</summary>
+        public event Action<bool> OnCalibrationFinished;
 
-        private Queue<float> smoothingBuffer;
-        private bool wasActive;
-        private bool isCalibrating;
-        private float calibrationStartTime;
-        private float calibrationMin = float.MaxValue;
-        private float calibrationMax = float.MinValue;
+        private BrainFlowManager manager;
+        private int channel;
+        private float calibrationEnd;
+        private bool pendingAutoCalibrate;
+        private bool thresholdsSent;
 
-        private void Awake()
+        /// <summary>Read from <paramref name="source"/>'s EMG channel <paramref name="channelIndex"/>.</summary>
+        public void Bind(BrainFlowManager source, int channelIndex)
         {
-            smoothingBuffer = new Queue<float>(smoothingWindowSize);
+            if (manager != null) manager.OnEMGFrame -= HandleFrame;
+            manager = source;
+            channel = Mathf.Max(0, channelIndex);
+            thresholdsSent = false;
+            pendingAutoCalibrate = autoCalibrate;
+            if (manager != null) manager.OnEMGFrame += HandleFrame;
         }
 
-        /// <summary>
-        /// Process a raw signal value and update normalized/smoothed outputs.
-        /// </summary>
-        public void ProcessSignal(float rawValue)
+        private void OnDestroy()
         {
-            // Handle calibration
-            if (isCalibrating)
-            {
-                UpdateCalibration(rawValue);
-            }
-
-            // Normalize
-            NormalizedValue = Mathf.InverseLerp(minRawValue, maxRawValue, Mathf.Abs(rawValue));
-
-            // Smooth
-            smoothingBuffer.Enqueue(NormalizedValue);
-            if (smoothingBuffer.Count > smoothingWindowSize)
-            {
-                smoothingBuffer.Dequeue();
-            }
-
-            float sum = 0f;
-            foreach (float val in smoothingBuffer)
-            {
-                sum += val;
-            }
-            SmoothedValue = sum / smoothingBuffer.Count;
-
-            // Check activation state changes
-            bool isNowActive = IsActive;
-            if (isNowActive && !wasActive)
-            {
-                OnActivated?.Invoke();
-            }
-            else if (!isNowActive && wasActive)
-            {
-                OnDeactivated?.Invoke();
-            }
-            wasActive = isNowActive;
+            if (manager != null) manager.OnEMGFrame -= HandleFrame;
         }
 
-        /// <summary>
-        /// Start calibration to auto-detect min/max signal range.
-        /// </summary>
-        public void StartCalibration()
+        private void HandleFrame(Native.EmgFrame frame)
         {
-            isCalibrating = true;
-            calibrationStartTime = Time.time;
-            calibrationMin = float.MaxValue;
-            calibrationMax = float.MinValue;
-            Debug.Log("[SignalProcessor] Calibration started. Flex and relax your muscle...");
-        }
+            var session = manager.Session;
+            if (session == null || frame.Normalized.Length == 0) return;
+            int ch = Mathf.Min(channel, frame.Normalized.Length - 1);
 
-        private void UpdateCalibration(float rawValue)
-        {
-            float absValue = Mathf.Abs(rawValue);
-            calibrationMin = Mathf.Min(calibrationMin, absValue);
-            calibrationMax = Mathf.Max(calibrationMax, absValue);
-
-            if (Time.time - calibrationStartTime >= calibrationDuration)
+            if (!thresholdsSent)
+            {
+                session.SetThresholds(activationThreshold, Mathf.Min(releaseThreshold, activationThreshold));
+                thresholdsSent = true;
+            }
+            if (pendingAutoCalibrate)
+            {
+                pendingAutoCalibrate = false;
+                StartCalibration();
+            }
+            if (IsCalibrating && Time.unscaledTime >= calibrationEnd)
             {
                 FinishCalibration();
             }
+
+            NormalizedValue = frame.Normalized[ch];
+            Envelope = frame.Envelope[ch];
+            bool active = frame.Active[ch];
+            if (active && !IsActive) OnActivated?.Invoke();
+            else if (!active && IsActive) OnDeactivated?.Invoke();
+            IsActive = active;
+        }
+
+        /// <summary>Start calibration: relax, then flex hard, within calibrationDuration.</summary>
+        public void StartCalibration()
+        {
+            var session = manager != null ? manager.Session : null;
+            if (session == null)
+            {
+                Debug.LogWarning("[SignalProcessor] Can't calibrate: not streaming.");
+                return;
+            }
+            session.StartCalibration();
+            IsCalibrating = true;
+            calibrationEnd = Time.unscaledTime + calibrationDuration;
+            Debug.Log("[SignalProcessor] Calibration started. Relax, then flex as hard as you can...");
         }
 
         private void FinishCalibration()
         {
-            isCalibrating = false;
-            
-            // Add some margin
-            float range = calibrationMax - calibrationMin;
-            minRawValue = calibrationMin - (range * 0.1f);
-            maxRawValue = calibrationMax + (range * 0.1f);
-            
-            Debug.Log($"[SignalProcessor] Calibration complete. Range: {minRawValue:F2} - {maxRawValue:F2}");
+            IsCalibrating = false;
+            var session = manager.Session;
+            if (session == null) return;
+            session.FinishCalibration();
+            // the native thread applies it on its next pass, within about 10 ms
+            StartCoroutine(ReportCalibration(session));
         }
 
-        /// <summary>
-        /// Manually set the signal range for normalization.
-        /// </summary>
-        public void SetRange(float min, float max)
+        private System.Collections.IEnumerator ReportCalibration(Native.BiosignalSession session)
         {
-            minRawValue = min;
-            maxRawValue = max;
+            yield return new WaitForSecondsRealtime(0.05f);
+            if (manager == null || manager.Session != session) yield break;
+            bool ok = session.TryGetRange(channel, out double rest, out double max);
+            if (ok) Debug.Log($"[SignalProcessor] Calibration complete. Rest {rest:F1}, max {max:F1}");
+            else Debug.LogWarning("[SignalProcessor] Calibration found no difference between rest and flex; keeping the old range.");
+            OnCalibrationFinished?.Invoke(ok);
         }
 
-        /// <summary>
-        /// Set the activation threshold (0-1).
-        /// </summary>
+        /// <summary>Set the rest and maximum envelope by hand (same units as Envelope).</summary>
+        public void SetRange(float rest, float max)
+        {
+            var session = manager != null ? manager.Session : null;
+            if (session != null) session.SetRange(channel, rest, max);
+        }
+
+        /// <summary>Set the activation threshold (0-1). The release threshold keeps its gap below it.</summary>
         public void SetThreshold(float threshold)
         {
+            float gap = activationThreshold - releaseThreshold;
             activationThreshold = Mathf.Clamp01(threshold);
+            releaseThreshold = Mathf.Clamp(activationThreshold - gap, 0f, activationThreshold);
+            thresholdsSent = false;
         }
 
-        /// <summary>
-        /// Clear the smoothing buffer.
-        /// </summary>
+        /// <summary>Clear the current values (until the next frame arrives).</summary>
         public void Reset()
         {
-            smoothingBuffer.Clear();
             NormalizedValue = 0f;
-            SmoothedValue = 0f;
-            wasActive = false;
+            Envelope = 0f;
+            IsActive = false;
         }
     }
 }

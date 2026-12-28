@@ -60,3 +60,12 @@ Desktop.ini
 
 # Rust
 Native~/**/target/
+
+# .NET smoke test
+Tests~/**/bin/
+Tests~/**/obj/
+!Tests~/**/*.csproj
+
+# Built by the release workflow (Native~/package_plugins.py)
+Runtime/Plugins/
+Runtime/Plugins.meta

@@ -97,3 +97,67 @@ fn second_session_on_the_same_board_is_refused() {
     std::thread::sleep(Duration::from_millis(200));
     assert!(first.snapshot().samples > 0);
 }
+
+#[test]
+fn c_interface_streams_synthetic_board() {
+    use biosignals_core::ffi::*;
+    use std::ffi::CString;
+    use std::ptr;
+    let Some((_bf, _board)) = brainflow() else { return };
+    let path = CString::new(std::env::var("BRAINFLOW_LIB").unwrap()).unwrap();
+    unsafe {
+        let bf = bsig_brainflow_load(path.as_ptr());
+        assert!(!bf.is_null());
+        let (mut rate, mut channels) = (0, 0);
+        assert_eq!(bsig_board_info(bf, SYNTHETIC_BOARD, &mut rate, &mut channels), 0);
+        assert!(rate > 0 && channels > 1);
+
+        let config = BsigEmgConfig {
+            highpass_hz: 20.0,
+            lowpass_hz: 120.0,
+            mains_hz: 50.0,
+            window_s: 0.2,
+            on_threshold: 0.4,
+            off_threshold: 0.3,
+        };
+        let s = bsig_session_start(bf, SYNTHETIC_BOARD, ptr::null(), &config);
+        assert!(!s.is_null());
+        // the session keeps BrainFlow loaded after the handle is freed
+        bsig_brainflow_free(bf);
+        assert_eq!(bsig_session_channels(s), channels);
+        assert_eq!(bsig_session_sample_rate(s), rate as f64);
+
+        std::thread::sleep(Duration::from_millis(500));
+        let n = channels as usize;
+        let (mut env, mut norm, mut active) = (vec![-1f32; n], vec![-1f32; n], vec![9u8; n]);
+        let (mut samples, mut calibrating) = (0i64, 9u8);
+        let code = bsig_session_read(
+            s,
+            env.as_mut_ptr(),
+            norm.as_mut_ptr(),
+            active.as_mut_ptr(),
+            channels,
+            &mut samples,
+            &mut calibrating,
+        );
+        assert_eq!(code, 0);
+        assert!(samples > 0);
+        assert_eq!(calibrating, 0);
+        assert!(env.iter().all(|&e| e > 0.0));
+        assert!(norm.iter().all(|&v| (0.0..=1.0).contains(&v)));
+        assert!(active.iter().all(|&a| a <= 1));
+
+        assert_eq!(bsig_session_set_range(s, 0, 1.0, 2.0), 0);
+        assert_eq!(bsig_session_set_range(s, 0, 2.0, 1.0), -1);
+        assert_eq!(bsig_session_set_range(s, channels, 1.0, 2.0), -1);
+        assert_eq!(bsig_session_set_thresholds(s, 0.5, 0.4), 0);
+        std::thread::sleep(Duration::from_millis(50));
+        let (mut rest, mut max) = (0.0, 0.0);
+        assert_eq!(bsig_session_get_range(s, 0, &mut rest, &mut max), 1);
+        assert_eq!((rest, max), (1.0, 2.0));
+        // the synthetic board has 8+ EMG channels; channel 1 hasn't been given a range
+        assert_eq!(bsig_session_get_range(s, 1, ptr::null_mut(), ptr::null_mut()), 0);
+        assert_eq!(bsig_session_get_range(s, -1, ptr::null_mut(), ptr::null_mut()), -1);
+        bsig_session_stop(s);
+    }
+}

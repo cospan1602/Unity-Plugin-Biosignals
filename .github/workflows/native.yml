@@ -1,12 +1,13 @@
 # Tests the Rust core (Native~/biosignals-core), including a live stream
-# from BrainFlow's synthetic board, which needs no hardware.
+# from BrainFlow's synthetic board, which needs no hardware, and the C# code
+# Unity uses to call it (Runtime/Native, via Tests~/NativeSmoke).
 name: Native core
 
 on:
   push:
-    paths: ['Native~/**', '.github/workflows/native.yml']
+    paths: ['Native~/**', 'Runtime/Native/**', 'Tests~/**', '.github/workflows/native.yml']
   pull_request:
-    paths: ['Native~/**', '.github/workflows/native.yml']
+    paths: ['Native~/**', 'Runtime/Native/**', 'Tests~/**', '.github/workflows/native.yml']
 
 env:
   BRAINFLOW_VERSION: 5.23.0
@@ -35,3 +36,12 @@ jobs:
       - run: cargo test
         env:
           BRAINFLOW_LIB: ${{ runner.temp }}/brainflow/libBoardController.so
+      - run: cargo build --release
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: C# smoke test
+        working-directory: Tests~/NativeSmoke
+        run: dotnet run -- "$RUNNER_TEMP/brainflow/libBoardController.so"
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/Native~/biosignals-core/target/release
