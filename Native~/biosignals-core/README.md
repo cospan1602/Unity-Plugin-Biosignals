@@ -23,3 +23,16 @@ BRAINFLOW_LIB=/path/to/libBoardController.so cargo test
 ```
 
 Without `BRAINFLOW_LIB` they are skipped.
+
+## Using a local build in Unity
+
+Releases bundle everything into `Runtime/Plugins` automatically
+(`.github/workflows/release.yml`). To do the same by hand for your platform:
+
+```bash
+cargo build --release
+mkdir -p /tmp/core/linux-x86_64        # or windows-x86_64 / macos
+cp target/release/libbiosignals_core.so /tmp/core/linux-x86_64/
+# compiled_libs.tar is on https://github.com/brainflow-dev/brainflow/releases
+python3 ../package_plugins.py --core /tmp/core --brainflow-tar compiled_libs.tar --out ../../Runtime/Plugins
+```

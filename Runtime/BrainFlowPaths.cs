@@ -31,8 +31,7 @@ namespace BrainFlowBiosignals
         {
 #if UNITY_EDITOR
             // inside this package, then the old manual setup in Assets/Plugins
-            string package = Path.GetFullPath(Path.Combine("Packages", PackageName));
-            yield return Path.Combine(package, "Runtime", "Plugins", EditorPlatformFolder);
+            yield return Path.Combine(PackageRoot, "Runtime", "Plugins", EditorPlatformFolder);
             yield return Path.Combine(Application.dataPath, "Plugins", EditorPlatformFolder);
             yield return Path.Combine(Application.dataPath, "Plugins");
 #elif UNITY_STANDALONE_OSX
@@ -48,6 +47,20 @@ namespace BrainFlowBiosignals
         }
 
 #if UNITY_EDITOR
+        /// <summary>
+        /// Where the package is on disk. Packages installed from git live in
+        /// Library/PackageCache, not under Packages/, so ask the Package Manager.
+        /// </summary>
+        private static string PackageRoot
+        {
+            get
+            {
+                var info = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(BrainFlowPaths).Assembly);
+                if (info != null && !string.IsNullOrEmpty(info.resolvedPath)) return info.resolvedPath;
+                return Path.GetFullPath(Path.Combine("Packages", PackageName));
+            }
+        }
+
         private static string EditorPlatformFolder
         {
             get

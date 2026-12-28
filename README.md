@@ -20,18 +20,23 @@ Instead of keyboard or controller input, you can use your body:
 
 ### Installation
 
-1. Add the native libraries for your platform to `Assets/Plugins`:
-   - BrainFlow's compiled libraries (`BoardController` and its neighbours) from
-     `compiled_libs.tar` on the [BrainFlow releases page](https://github.com/brainflow-dev/brainflow/releases)
-   - the plugin's native core, `biosignals_core`, built from `Native~/biosignals-core`
-     (`cargo build --release`)
+Window → Package Manager → + → Add package from git URL, and enter:
 
-   The BrainFlow C# bindings are no longer needed. Release builds of this package
-   will bundle all of these, so this step is temporary.
+```
+https://github.com/cospan1602/Unity-Plugin-Biosignals.git#upm
+```
 
-2. Add this package via Unity Package Manager:
-   - Window → Package Manager → + → Add package from git URL
-   - Enter: `https://github.com/anaya33/Unity-Plugin-Biosignals.git`
+The `upm` branch is built by the release workflow and already contains
+BrainFlow and the native core for Windows (x64), macOS (Intel and Apple
+Silicon), Linux (x64) and Android (arm64, e.g. Quest). Nothing else to install.
+To pin a version, use `#upm/v0.2.0`. Each GitHub release also has a `.tgz` for
+"Add package from tarball".
+
+iOS isn't supported yet.
+
+Working on the plugin itself from a clone of `main`? The native libraries
+aren't committed there; see [`Native~/biosignals-core`](Native~/biosignals-core/README.md)
+to build them.
 
 ### Basic Usage
 
