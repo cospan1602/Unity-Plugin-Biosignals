@@ -1,0 +1,37 @@
+# Tests the Rust core (Native~/biosignals-core), including a live stream
+# from BrainFlow's synthetic board, which needs no hardware.
+name: Native core
+
+on:
+  push:
+    paths: ['Native~/**', '.github/workflows/native.yml']
+  pull_request:
+    paths: ['Native~/**', '.github/workflows/native.yml']
+
+env:
+  BRAINFLOW_VERSION: 5.23.0
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Native~/biosignals-core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - name: Download BrainFlow
+        run: |
+          mkdir -p "$RUNNER_TEMP/brainflow"
+          cd "$RUNNER_TEMP/brainflow"
+          gh release download "$BRAINFLOW_VERSION" --repo brainflow-dev/brainflow -p compiled_libs.tar
+          tar xf compiled_libs.tar --wildcards '*.so'
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: cargo test
+        env:
+          BRAINFLOW_LIB: ${{ runner.temp }}/brainflow/libBoardController.so
