@@ -1,0 +1,29 @@
+{
+  "name": "com.biosignals.brainflow-unity",
+  "version": "0.2.0",
+  "displayName": "BrainFlow Biosignals",
+  "description": "Real-time biosignal streaming from OpenBCI hardware to Unity via BrainFlow. Enables EMG, EEG, and FSR input for XR environments.",
+  "unity": "2021.3",
+  "documentationUrl": "https://github.com/cospan1602/Unity-Plugin-Biosignals",
+  "keywords": [
+    "brainflow",
+    "biosignals",
+    "emg",
+    "eeg",
+    "openbci",
+    "xr",
+    "vr"
+  ],
+  "author": {
+    "name": "Anaya",
+    "url": "https://github.com/cospan1602"
+  },
+  "license": "MIT",
+  "samples": [
+    {
+      "displayName": "EMG Cube Control",
+      "description": "Basic example: flex muscle to move a cube",
+      "path": "Samples~/EMGCubeControl"
+    }
+  ]
+}
