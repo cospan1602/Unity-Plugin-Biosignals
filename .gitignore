@@ -64,3 +64,4 @@ Native~/**/target/
 # .NET smoke test
 Tests~/**/bin/
 Tests~/**/obj/
+!Tests~/**/*.csproj
