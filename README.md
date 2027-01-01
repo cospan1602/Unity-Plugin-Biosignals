@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Unity 2021.3+](https://img.shields.io/badge/Unity-2021.3%2B-blue.svg)](https://unity.com/)
 
-A Unity plugin that streams real-time biosignal data from OpenBCI hardware via BrainFlow. Use EMG, EEG, and pressure signals as input for games and XR applications.
+Use real-time muscle activity (EMG) from OpenBCI hardware as input for Unity games and XR applications. The plugin streams EMG through BrainFlow.
 
 ## What This Does
 
@@ -11,10 +11,7 @@ A Unity plugin that streams real-time biosignal data from OpenBCI hardware via B
 [OpenBCI Hardware] → [BrainFlow] → [Unity Plugin] → [Your Game/XR App]
 ```
 
-Instead of keyboard or controller input, you can use your body:
-- Muscle activation (EMG) to move objects or trigger events
-- Brain signals (EEG) to detect mental states
-- Pressure sensors (FSR) to measure force and precision
+Flex a muscle to move an object or trigger an event in Unity.
 
 ## Quick Start
 
@@ -148,10 +145,10 @@ Use the Synthetic Board (Board ID: -1) to test without any OpenBCI hardware. It 
 | `GetNormalizedEMG(channel)` | Get single EMG value (0-1) |
 | `LatestFrame` | All channels' envelope, level and on/off this frame |
 
-## Roadmap
+## Planned
 
 - [ ] EEG band power extraction (alpha, beta, etc.)
-- [ ] FSR pressure mapping
+- [ ] Pressure mapping with force-sensitive resistors (FSRs)
 - [ ] Multi-channel visualization
 - [ ] Unity XR Toolkit integration
 - [ ] Recording & playback
